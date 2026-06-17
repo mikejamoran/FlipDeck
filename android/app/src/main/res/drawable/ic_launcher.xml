@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0B0D12"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Square panel + swivel hint -->
+    <path
+        android:fillColor="#7C5CFF"
+        android:pathData="M34,30h40a6,6 0,0 1,6 6v36a6,6 0,0 1,-6 6h-40a6,6 0,0 1,-6 -6v-36a6,6 0,0 1,6 -6z" />
+    <path
+        android:fillColor="#0B0D12"
+        android:pathData="M40,40h28v28h-28z" />
+</vector>
