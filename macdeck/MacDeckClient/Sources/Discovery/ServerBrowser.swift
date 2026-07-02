@@ -67,9 +67,9 @@ final class ServerBrowser: ObservableObject {
 
     private static func txtValue(result: NWBrowser.Result, key: String) -> String? {
         guard case let .bonjour(txtRecord) = result.metadata else { return nil }
-        if let entry = txtRecord[key], case let .string(value) = entry {
-            return value
-        }
-        return nil
+        // NWTXTRecord's subscript returns the entry's string value.
+        // (If the SDK in use exposes Entry? here instead, match
+        // `case let .string(value)` on it — see CLAUDE.md fix spots.)
+        return txtRecord[key]
     }
 }

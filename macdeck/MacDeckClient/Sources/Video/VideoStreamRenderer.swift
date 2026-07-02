@@ -103,6 +103,12 @@ final class VideoStreamRenderer {
         }
         if layer.isReadyForMoreMediaData {
             layer.enqueue(sampleBuffer)
+        } else {
+            // Dropping a frame breaks the P-frame chain; resync on the next
+            // keyframe rather than displaying corruption. (awaitingKeyframe
+            // suppresses repeat requests until it arrives.)
+            awaitingKeyframe = true
+            onNeedsKeyframe?()
         }
     }
 

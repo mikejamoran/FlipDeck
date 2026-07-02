@@ -10,6 +10,9 @@ final class ServerController {
     private let trustStore = TrustStore()
     private let pinManager = PinManager()
     private let inputInjector = InputInjector()
+    /// Written from the listener queue (accept) and whatever queue a
+    /// session dies on (peer/keepalive/capture) — always via sessionLock.
+    private let sessionLock = NSLock()
     private var activeSession: ServerSession?
 
     init(appState: AppState) {
@@ -41,23 +44,33 @@ final class ServerController {
     }
 
     func disconnectClient() {
-        activeSession?.close(sendDisconnect: true, reason: .serverShutdown)
+        sessionLock.lock()
+        let session = activeSession
+        sessionLock.unlock()
+        session?.close(sendDisconnect: true, reason: .serverShutdown)
     }
 }
 
 extension ServerController: ListenerServiceDelegate {
     func listener(_ service: ListenerService, didAccept connection: NWConnection) {
-        if activeSession != nil {
-            ServerSession.refuse(connection: connection, serverName: service.serviceName)
-            return
-        }
         let session = ServerSession(connection: connection,
                                     trustStore: trustStore,
                                     pinManager: pinManager,
                                     inputInjector: inputInjector,
                                     serverName: service.serviceName)
         session.delegate = self
-        activeSession = session
+
+        sessionLock.lock()
+        let busy = activeSession != nil
+        if !busy {
+            activeSession = session
+        }
+        sessionLock.unlock()
+
+        if busy {
+            ServerSession.refuse(connection: connection, serverName: service.serviceName)
+            return
+        }
         session.start()
     }
 
@@ -83,9 +96,13 @@ extension ServerController: ServerSessionDelegate {
     }
 
     func sessionEnded(_ session: ServerSession) {
-        if activeSession === session {
+        sessionLock.lock()
+        let wasActive = activeSession === session
+        if wasActive {
             activeSession = nil
         }
+        sessionLock.unlock()
+        guard wasActive else { return }
         DispatchQueue.main.async {
             self.appState.connection = .idle
         }

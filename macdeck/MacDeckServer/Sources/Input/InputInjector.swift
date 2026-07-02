@@ -24,11 +24,12 @@ final class InputInjector {
             guard let self = self else { return }
             switch message {
             case let .mouseMove(dx, dy):
-                self.moveBy(dx: CGFloat(dx), dy: CGFloat(dy))
+                self.moveBy(dx: CGFloat(InputInjector.sanitize(dx)),
+                            dy: CGFloat(InputInjector.sanitize(dy)))
             case let .mouseButton(button, action, clickCount):
                 self.button(button, action: action, clickCount: clickCount)
             case let .scroll(dx, dy):
-                self.scrollBy(dx: dx, dy: dy)
+                self.scrollBy(dx: InputInjector.sanitize(dx), dy: InputInjector.sanitize(dy))
             case let .keyEvent(keyCode, isDown, modifiers):
                 self.key(keyCode: keyCode, isDown: isDown, modifiers: modifiers)
             case let .textInput(text):
@@ -37,6 +38,14 @@ final class InputInjector {
                 break
             }
         }
+    }
+
+    /// Wire floats are attacker-controlled bit patterns: NaN would poison
+    /// the virtual cursor position forever, and huge values would trap in
+    /// Int32()/CGFloat math. Clamp everything to a sane delta.
+    private static func sanitize(_ value: Float) -> Float {
+        guard value.isFinite else { return 0 }
+        return min(max(value, -10_000), 10_000)
     }
 
     // MARK: - Mouse

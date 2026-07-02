@@ -26,6 +26,9 @@ final class ClientSession {
     private var lastPongDate = Date()
     private var ended = false
     private let lock = NSLock()
+    /// True when the server sent a deliberate disconnect (.normal /
+    /// .serverShutdown) — the controller must not auto-reconnect then.
+    private(set) var serverClosedIntentionally = false
 
     /// Stable per-install device identity presented to servers.
     static var deviceID: UUID {
@@ -52,6 +55,9 @@ final class ClientSession {
             switch state {
             case .ready:
                 self.sendHello()
+                // Ping from the start: the server idle-kills silent
+                // connections after 15 s, and PIN entry can take longer.
+                self.startPinging()
             case .failed(let error):
                 self.finish(reason: error.localizedDescription)
             case .cancelled:
@@ -68,8 +74,11 @@ final class ClientSession {
 
     func disconnect() {
         peer.send(.disconnect(reason: .normal, message: ""))
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            self?.peer.cancel()
+        // Capture peer strongly: the controller drops its reference to this
+        // session immediately, and an NWConnection must be cancelled
+        // explicitly or it leaks.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { [peer] in
+            peer.cancel()
         }
     }
 
@@ -96,16 +105,10 @@ final class ClientSession {
     private func handle(_ message: Message) {
         switch message {
         case let .authResult(status, serverName, _, _):
-            if status == .ok {
-                startPinging()
-            }
             delegate?.session(self, authResult: status, serverName: serverName)
         case let .pinResult(status, token):
             if status == .ok, let token = token, let serverID = server.serverID {
                 KeychainToken.save(token: token, forServer: serverID)
-            }
-            if status == .ok {
-                startPinging()
             }
             delegate?.session(self, pinResult: status)
         case let .videoConfig(width, height, sps, pps):
@@ -126,6 +129,9 @@ final class ClientSession {
             let description: String?
             switch reason {
             case .normal, .serverShutdown:
+                lock.lock()
+                serverClosedIntentionally = true
+                lock.unlock()
                 description = nil
             default:
                 description = text.isEmpty ? "Disconnected (\(reason))" : text
@@ -137,6 +143,7 @@ final class ClientSession {
     }
 
     private func startPinging() {
+        guard pingTimer == nil else { return }
         lock.lock()
         lastPongDate = Date()
         lock.unlock()

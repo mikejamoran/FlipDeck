@@ -20,6 +20,12 @@ final class AudioStreamPlayer {
     private var playedFramesEstimate: Int64 = 0
 
     func configure(sampleRate: UInt32, channels: UInt8) {
+        // Reject nonsense before it can poison later math (channels == 0
+        // would divide-by-zero in schedule()).
+        guard (1...8).contains(Int(channels)), (8_000...192_000).contains(Int(sampleRate)) else {
+            NSLog("MacDeck: rejecting audio config \(sampleRate) Hz / \(channels) ch")
+            return
+        }
         queue.async { [weak self] in
             guard let self = self else { return }
             self.sampleRate = Double(sampleRate)
@@ -68,6 +74,9 @@ final class AudioStreamPlayer {
         if engine.attachedNodes.contains(player) == false {
             engine.attach(player)
         }
+        // A previous session's mute leaves volume at 0; each (re)configure
+        // starts audible — the controller resets its mute flag to match.
+        player.volume = 1
         engine.connect(player, to: engine.mainMixerNode, format: format)
         do {
             try engine.start()
@@ -81,6 +90,7 @@ final class AudioStreamPlayer {
     private func schedule(samples: Data) {
         guard let format = format, engine.isRunning else { return }
         let bytesPerFrame = channels * 2
+        guard bytesPerFrame > 0 else { return }
         let frameCount = samples.count / bytesPerFrame
         guard frameCount > 0 else { return }
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format,

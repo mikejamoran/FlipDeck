@@ -20,6 +20,10 @@ final class ScreenCaptureManager: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stream: SCStream?
     private let videoQueue = DispatchQueue(label: "macdeck.capture.video")
     private let audioQueue = DispatchQueue(label: "macdeck.capture.audio")
+    private let stateLock = NSLock()
+    /// Set by stop(); consulted in the async start path so a session torn
+    /// down mid-startup can never leave an orphaned capture running.
+    private var stopped = false
 
     private(set) var captureWidth = 0
     private(set) var captureHeight = 0
@@ -47,6 +51,14 @@ final class ScreenCaptureManager: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func startStream(display: SCDisplay, completion: @escaping (Error?) -> Void) {
+        stateLock.lock()
+        let alreadyStopped = stopped
+        stateLock.unlock()
+        if alreadyStopped {
+            completion(NSError(domain: "MacDeck", code: 2,
+                               userInfo: [NSLocalizedDescriptionKey: "Capture stopped before start"]))
+            return
+        }
         // display.width/height are in points; capture at 2x, capped.
         var pixelWidth = display.width * 2
         var pixelHeight = display.height * 2
@@ -75,25 +87,41 @@ final class ScreenCaptureManager: NSObject, SCStreamOutput, SCStreamDelegate {
 
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
+        stateLock.lock()
         self.stream = stream
+        stateLock.unlock()
 
         do {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
             try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         } catch {
+            stateLock.lock()
             self.stream = nil
+            stateLock.unlock()
             completion(error)
             return
         }
 
-        stream.startCapture { error in
+        stream.startCapture { [weak self] error in
+            if error == nil, let self = self {
+                self.stateLock.lock()
+                let raced = self.stopped
+                self.stateLock.unlock()
+                if raced {
+                    stream.stopCapture { _ in }
+                }
+            }
             completion(error)
         }
     }
 
     func stop() {
-        stream?.stopCapture { _ in }
+        stateLock.lock()
+        stopped = true
+        let runningStream = stream
         stream = nil
+        stateLock.unlock()
+        runningStream?.stopCapture { _ in }
     }
 
     // MARK: - SCStreamOutput

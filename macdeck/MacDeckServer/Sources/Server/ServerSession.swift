@@ -102,8 +102,11 @@ final class ServerSession: NSObject {
             peer.send(.disconnect(reason: reason, message: ""))
         }
         captureManager.stop()
-        encoder?.invalidate()
+        lock.lock()
+        let doomedEncoder = encoder
         encoder = nil
+        lock.unlock()
+        doomedEncoder?.invalidate()
         pinManager.clear()
         // Give the disconnect frame a moment to flush before cancelling.
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { [peer] in
@@ -129,7 +132,10 @@ final class ServerSession: NSObject {
              (.streaming, .scroll), (.streaming, .keyEvent), (.streaming, .textInput):
             inputInjector.handle(message)
         case (.streaming, .requestKeyframe):
-            encoder?.requestKeyframe()
+            lock.lock()
+            let currentEncoder = encoder
+            lock.unlock()
+            currentEncoder?.requestKeyframe()
         case let (.streaming, .qualityChange(maxBitrate, _, _)):
             rebuildEncoder(bitrate: Int(maxBitrate))
         case let (.streaming, .streamPause(flags)):
@@ -207,6 +213,16 @@ final class ServerSession: NSObject {
 
         captureManager.start { [weak self] error in
             guard let self = self else { return }
+            // The shareable-content fetch takes up to a couple of seconds;
+            // the client may have vanished meanwhile. Never leave an
+            // orphaned capture running.
+            self.lock.lock()
+            let closed = self.phase == .closed
+            self.lock.unlock()
+            if closed {
+                self.captureManager.stop()
+                return
+            }
             if let error = error {
                 NSLog("MacDeck: capture failed to start: \(error)")
                 self.close(sendDisconnect: true, reason: .error)
@@ -216,7 +232,9 @@ final class ServerSession: NSObject {
                                        height: self.captureManager.captureHeight)
             encoder.delegate = self
             if encoder.prepare() {
+                self.lock.lock()
                 self.encoder = encoder
+                self.lock.unlock()
                 self.peer.send(.audioConfig(sampleRate: UInt32(ScreenCaptureManager.audioSampleRate),
                                             channels: UInt8(ScreenCaptureManager.audioChannels)))
             } else {
@@ -226,7 +244,11 @@ final class ServerSession: NSObject {
     }
 
     private func rebuildEncoder(bitrate: Int) {
-        guard let old = encoder else { return }
+        lock.lock()
+        let old = encoder
+        encoder = nil
+        lock.unlock()
+        guard let old = old else { return }
         old.invalidate()
         let clamped = min(max(bitrate, 1_000_000), 40_000_000)
         let fresh = VideoEncoder(width: captureManager.captureWidth,
@@ -234,7 +256,9 @@ final class ServerSession: NSObject {
                                  bitrate: clamped)
         fresh.delegate = self
         if fresh.prepare() {
+            lock.lock()
             encoder = fresh
+            lock.unlock()
         } else {
             // Old encoder is already invalidated; a silent failure here
             // would freeze the stream while keepalive stays happy.
@@ -277,21 +301,24 @@ extension ServerSession: ScreenCaptureManagerDelegate {
     func captureManager(_ manager: ScreenCaptureManager, didCaptureVideo pixelBuffer: CVPixelBuffer, presentationTime: CMTime) {
         lock.lock()
         let paused = pauseFlags.contains(.video) || phase != .streaming
+        let currentEncoder = encoder
         lock.unlock()
-        guard !paused, let encoder = encoder else { return }
+        guard !paused, let currentEncoder = currentEncoder else { return }
 
         // Skip frames *before* encoding when the socket is backed up; that
         // never breaks the P-frame chain. Force a keyframe once drained if
         // we skipped enough to leave the decoder far behind.
+        // (skippedFramesUnderBackpressure is confined to this callback's
+        // serial capture queue — no lock needed.)
         if peer.bytesInFlight > ServerSession.backpressureLimit {
             skippedFramesUnderBackpressure += 1
             return
         }
         if skippedFramesUnderBackpressure > 30 {
-            encoder.requestKeyframe()
+            currentEncoder.requestKeyframe()
         }
         skippedFramesUnderBackpressure = 0
-        encoder.encode(pixelBuffer: pixelBuffer, presentationTime: presentationTime)
+        currentEncoder.encode(pixelBuffer: pixelBuffer, presentationTime: presentationTime)
     }
 
     func captureManager(_ manager: ScreenCaptureManager, didCaptureAudio sampleBuffer: CMSampleBuffer) {

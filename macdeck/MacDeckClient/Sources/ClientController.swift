@@ -24,6 +24,13 @@ final class ClientController: ObservableObject {
     /// reconnect decision — deliberately independent of the UI `phase`,
     /// which is updated asynchronously on the main thread.
     private var streamingActive = false
+    /// Invalidates queued reconnect timers when the user starts a new
+    /// connection or disconnects — a stale timer must never resurrect a
+    /// session to the previous Mac.
+    private var sessionGeneration = 0
+    /// Set on .busy / .denied / .lockedOut so the follow-up socket close
+    /// doesn't clobber the error screen with .browsing.
+    private var terminalFailure = false
 
     init() {
         renderer.onNeedsKeyframe = { [weak self] in
@@ -35,7 +42,9 @@ final class ClientController: ObservableObject {
 
     func connect(to server: DiscoveredServer) {
         userInitiatedDisconnect = false
+        terminalFailure = false
         reconnectAttempts = 0
+        sessionGeneration += 1
         lastServer = server
         openSession(to: server)
     }
@@ -50,6 +59,7 @@ final class ClientController: ObservableObject {
 
     func disconnect() {
         userInitiatedDisconnect = true
+        sessionGeneration += 1
         session?.disconnect()
         session = nil
         endSessionCleanup()
@@ -61,6 +71,7 @@ final class ClientController: ObservableObject {
     private func endSessionCleanup() {
         streamingActive = false
         audioPlayer.stop()
+        renderer.detach()
         setIdleTimerDisabled(false)
         DispatchQueue.main.async {
             self.stickyModifiers = []
@@ -167,8 +178,10 @@ extension ClientController: ClientSessionDelegate {
         case .pinRequired:
             setPhase(.pinEntry(serverName: serverName, errorText: nil))
         case .denied:
+            terminalFailure = true
             setPhase(.failed(message: "The Mac denied the connection."))
         case .busy:
+            terminalFailure = true
             setPhase(.failed(message: "Another device is already connected to this Mac."))
         }
     }
@@ -184,6 +197,7 @@ extension ClientController: ClientSessionDelegate {
             setPhase(.pinEntry(serverName: session.server.name,
                                errorText: "Wrong code — check the Mac's menu bar and try again."))
         case .lockedOut:
+            terminalFailure = true
             setPhase(.failed(message: "Too many wrong codes. Wait a minute and try again."))
         }
     }
@@ -217,14 +231,30 @@ extension ClientController: ClientSessionDelegate {
             setPhase(.browsing)
             return
         }
+        // A terminal auth failure (.busy/.denied/.lockedOut) already set a
+        // .failed phase; the server closing the socket right after must not
+        // clobber that screen.
+        if terminalFailure {
+            return
+        }
+        // The Mac deliberately ended the session (menu-bar Disconnect,
+        // server quit) — respect it, don't auto-reconnect.
+        if session.serverClosedIntentionally {
+            setPhase(.browsing)
+            return
+        }
         // Keep the retry chain alive across failed reconnect attempts
         // (auth never succeeds on those, so wasStreaming alone isn't enough).
         let reconnecting = wasStreaming || reconnectAttempts > 0
         if reconnecting, reconnectAttempts < 3, let server = lastServer {
             reconnectAttempts += 1
             let delay = pow(2.0, Double(reconnectAttempts - 1))
+            let generation = sessionGeneration
             DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self = self, !self.userInitiatedDisconnect else { return }
+                guard let self = self,
+                      !self.userInitiatedDisconnect,
+                      self.sessionGeneration == generation,
+                      self.session == nil else { return }
                 self.openSession(to: server)
             }
             setPhase(.connecting(serverName: server.name))
