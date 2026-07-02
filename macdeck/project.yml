@@ -1,0 +1,78 @@
+name: MacDeck
+options:
+  bundleIdPrefix: com.macdeck
+  deploymentTarget:
+    macOS: "13.0"
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: false
+packages:
+  MacDeckKit:
+    path: Packages/MacDeckKit
+# Explicit shared schemes: xcodebuild -scheme must work on a fresh checkout
+# that has never been opened in the Xcode GUI (scripts/build.sh relies on it).
+schemes:
+  MacDeckServer:
+    build:
+      targets:
+        MacDeckServer: all
+  MacDeckClient:
+    build:
+      targets:
+        MacDeckClient: all
+targets:
+  MacDeckServer:
+    type: application
+    platform: macOS
+    sources:
+      - MacDeckServer/Sources
+    dependencies:
+      - package: MacDeckKit
+    entitlements:
+      path: MacDeckServer/MacDeckServer.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.macdeck.server
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
+        ENABLE_HARDENED_RUNTIME: true
+    info:
+      path: MacDeckServer/Info.plist
+      properties:
+        CFBundleDisplayName: MacDeck Server
+        LSUIElement: true
+        NSLocalNetworkUsageDescription: "MacDeck serves your Mac's screen to your iPhone over the local network."
+        NSHumanReadableCopyright: ""
+  MacDeckClient:
+    type: application
+    platform: iOS
+    sources:
+      - MacDeckClient/Sources
+    dependencies:
+      - package: MacDeckKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.macdeck.client
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+    info:
+      path: MacDeckClient/Info.plist
+      properties:
+        CFBundleDisplayName: MacDeck
+        NSLocalNetworkUsageDescription: "MacDeck connects to your Mac on the local network to show and control its screen."
+        NSBonjourServices:
+          - _macdeck._tcp
+        UIRequiresFullScreen: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+        UIStatusBarHidden: false
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
